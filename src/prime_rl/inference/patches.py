@@ -39,9 +39,11 @@ def apply_shared_vllm_patches():
     monkey_patch_block_outermost_mla_stride()
     monkey_patch_fit_sliding_window_pages()
     monkey_patch_flashinfer_fp8_ds_mla_draft()
+    monkey_patch_flashinfer_autotune_cache_per_environment()
     monkey_patch_dspark_dp_compile_cache()
     monkey_patch_nixl_bidirectional_single_pull()
     monkey_patch_nixl_sliding_window_backoff()
+    monkey_patch_nixl_report_truncated_prefill()
     monkey_patch_nixl_bidirectional_spec_decode_coverage()
     monkey_patch_keep_pause_ignores_held_kv()
     monkey_patch_freeze_nixl_leases_during_keep_pause()
@@ -118,6 +120,39 @@ def monkey_patch_nixl_sliding_window_backoff():
 
     _prefill_backoff._prime_rl_sliding_window = True
     cls._prefill_backoff = _prefill_backoff
+
+
+# Key of a P/D prefill response's ``kv_transfer_params``: the prompt tokens the prefill instance forwarded.
+PREFILL_PROMPT_TOKENS_KEY = "prl_prefill_prompt_tokens"
+
+
+def monkey_patch_nixl_report_truncated_prefill():
+    """P/D prefill responses report the prompt length the prefill instance actually forwarded.
+
+    With a prefill backoff (sliding-window or Mamba KV groups, multi-token drafters), the NIXL scheduler drops the
+    trailing prompt tokens on the prefill instance and decode recomputes them. Routed-expert rows end at the last
+    forwarded token, but the API server keeps the full prompt, so ``/generate`` would place the prefill rows one
+    position per dropped token too late: the router then drops as many decode rows, and the client sees a start past
+    the prompt it holds. Only truncated requests carry the count; decode ignores the extra key.
+    """
+    from vllm.distributed.kv_transfer.kv_connector.v1.nixl.connector import NixlConnector
+
+    if getattr(NixlConnector.request_finished, "_prime_rl_reports_truncation", False):
+        return
+
+    def report_truncation(original):
+        def request_finished(self, request, block_ids):
+            delay_free_blocks, params = original(self, request, block_ids)
+            request_params = request.kv_transfer_params
+            if params is not None and request_params and request_params.get("_p_side_truncated"):
+                params[PREFILL_PROMPT_TOKENS_KEY] = request.num_prompt_tokens
+            return delay_free_blocks, params
+
+        request_finished._prime_rl_reports_truncation = True
+        return request_finished
+
+    NixlConnector.request_finished = report_truncation(NixlConnector.request_finished)
+    NixlConnector.request_finished_all_groups = report_truncation(NixlConnector.request_finished_all_groups)
 
 
 def trim_block_ids_to_tokens(block_ids, kv_cache_groups, num_tokens: int):
@@ -543,6 +578,36 @@ def monkey_patch_flashinfer_fp8_ds_mla_draft():
 
     get_dtype_for_flashinfer._prime_rl_maps_fp8_ds_mla = True
     FlashInferBackend.get_dtype_for_flashinfer = staticmethod(get_dtype_for_flashinfer)
+
+
+def monkey_patch_flashinfer_autotune_cache_per_environment():
+    """Give each environment its own FlashInfer autotune files.
+
+    vLLM keeps one autotune file per rank at ``<root>/<config hash>/autotune_configs_dp<d>_rank<r>.json``. FlashInfer
+    stamps each file with its environment (library versions, GPU, and a fingerprint of the CuTe DSL stack that changes
+    with the venv's location), ignores a file from another environment, and refuses to overwrite it. So the first
+    environment to write a path owns it, and every other environment re-tunes on every boot. Appending a hash of the
+    environment to the root gives each environment its own directory.
+    """
+    import hashlib
+    import json
+    from functools import wraps
+
+    from vllm.model_executor.warmup import flashinfer_autotune_cache
+
+    original = flashinfer_autotune_cache.flashinfer_autotune_root
+    if getattr(original, "_prime_rl_keyed_by_environment", False):
+        return
+
+    @wraps(original)
+    def flashinfer_autotune_root():
+        from flashinfer.autotuner.autotuner import _collect_metadata
+
+        environment = json.dumps(_collect_metadata(), sort_keys=True).encode()
+        return original() / f"env-{hashlib.sha256(environment).hexdigest()[:16]}"
+
+    flashinfer_autotune_root._prime_rl_keyed_by_environment = True
+    flashinfer_autotune_cache.flashinfer_autotune_root = flashinfer_autotune_root
 
 
 def monkey_patch_dspark_dp_compile_cache():

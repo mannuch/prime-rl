@@ -35,6 +35,7 @@ from prime_rl.orchestrator.algo.rae import RAEAlgorithm
 from prime_rl.orchestrator.algo.routing import (
     assign_advantage,
     assign_advantages,
+    assign_reward_advantage,
     stamp_loss_routing,
     token_layout,
 )
@@ -89,6 +90,7 @@ __all__ = [
     "build_algorithm",
     "assign_advantage",
     "assign_advantages",
+    "assign_reward_advantage",
     "stamp_loss_routing",
     "token_layout",
 ]
