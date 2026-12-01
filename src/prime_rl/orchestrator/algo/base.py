@@ -84,8 +84,9 @@ class Algorithm:
         trace beyond its head goes under ``trace.info[ALGO_INFO_KEY]``, which the head carries."""
 
     async def score_group(self, episodes: list[EpisodeHead]) -> None:
-        """Credit a finalized cohort: one advantage (``assign_advantage``) and optionally one rl
-        weight (``assign_rl_weight``) per trace."""
+        """Credit a finalized cohort: one advantage (``assign_reward_advantage`` for a shaped reward
+        minus a baseline, else ``assign_advantage``) and optionally one rl weight
+        (``assign_rl_weight``) per trace."""
 
     def reconfigure(self, config: AlgoConfig) -> None:
         """Adopt a live config update, in which only fields marked LIVE can differ."""
