@@ -45,7 +45,7 @@ import verifiers.v1 as vf
 
 from prime_rl.configs.algorithm import TemporalGRPOAlgoConfig
 from prime_rl.orchestrator.algo.base import Algorithm, iter_trainable_traces
-from prime_rl.orchestrator.algo.routing import assign_advantage, assign_advantages, token_layout, trainable_nodes
+from prime_rl.orchestrator.algo.routing import assign_advantages, assign_reward_advantage, token_layout, trainable_nodes
 from prime_rl.orchestrator.credit import ALGO_INFO_KEY
 from prime_rl.orchestrator.trajectories import iter_trainable_branches
 from prime_rl.utils.logger import get_logger
@@ -320,7 +320,7 @@ def grpo_credit(traces: list[TraceHead]) -> None:
     """Plain group-mean GRPO credit."""
     mean = sum(trace.reward for trace in traces) / len(traces)
     for trace in traces:
-        assign_advantage(trace, trace.reward - mean)
+        assign_reward_advantage(trace, trace.reward, mean)
 
 
 def stage_advantages(
