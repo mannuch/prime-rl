@@ -1719,6 +1719,133 @@ def test_pd_spill_to_store_runs_the_store_connector_in_capacity_only_mode():
     assert "enable_lookup" not in mooncake["kv_connector_extra_config"]
 
 
+def test_for_pd_role_bakes_self_contained_role_vllm_and_env():
+    from prime_rl.utils.config import dump_pd_components
+
+    deployment = {
+        "type": "disaggregated",
+        "prefill_port": 8100,
+        "decode_port": 8200,
+        "prefill_env_vars": {"UCX_TLS": "cuda_ipc,rc"},
+        "decode_env_vars": {"UCX_TLS": "rc"},
+        "decode_vllm_overrides": {"max_num_seqs": 64},
+    }
+    config = InferenceConfig(
+        deployment=deployment,
+        slurm={},
+        vllm={"tensor_parallel_size": 1},
+        env_vars={"COMMON_VAR": "1"},
+    )
+
+    components = dump_pd_components(config)
+    prefill = InferenceConfig(**components["prefill"])
+    decode = InferenceConfig(**components["decode"])
+
+    assert prefill.server.port == 8100
+    assert prefill.router is None
+    assert prefill.vllm.data_parallel_size == 8
+    assert prefill.vllm.data_parallel_size_local == 8
+    assert prefill.vllm.api_server_count == 8
+    assert prefill.vllm.enable_expert_parallel is True
+    assert prefill.to_namespace().all2all_backend == "deepep_high_throughput"
+    assert prefill.env_vars == {
+        "COMMON_VAR": "1",
+        "VLLM_USE_BREAKABLE_CUDAGRAPH": "0",
+        "UCX_TLS": "cuda_ipc,rc",
+    }
+
+    assert decode.server.port == 8200
+    assert decode.router is None
+    assert decode.to_namespace().all2all_backend == "deepep_low_latency"
+    assert decode.to_namespace().compilation_config == {"cudagraph_mode": "FULL_DECODE_ONLY"}
+    assert decode.to_namespace().max_num_seqs == 64
+    assert decode.env_vars == {"COMMON_VAR": "1", "UCX_TLS": "rc"}
+
+    custom = InferenceConfig(
+        deployment={**deployment, "prefill_vllm_overrides": {"all2all_backend": "flashinfer_nvlink_one_sided"}},
+        slurm={},
+    )
+    assert "VLLM_USE_BREAKABLE_CUDAGRAPH" not in custom.for_pd_role("prefill").env_vars
+
+
+def test_dump_rl_components_preserves_router_and_disaggregated_deployment():
+    from prime_rl.utils.config import dump_rl_components
+
+    config = RLConfig(
+        trainer={},
+        orchestrator={},
+        deployment={"type": "multi_node", "num_train_nodes": 1, "num_infer_nodes": 2, "gpus_per_node": 8},
+        inference={
+            "deployment": {"type": "disaggregated", "num_prefill_replicas": 1, "num_decode_replicas": 1},
+            "router": {"type": "vllm-router", "policy": "consistent_hash", "request_timeout_secs": 600},
+            "vllm": {"tensor_parallel_size": 1},
+        },
+        slurm={},
+    )
+    components = dump_rl_components(config)
+    assert components["inference"]["router"]["policy"] == "consistent_hash"
+    assert components["inference"]["router"]["request_timeout_secs"] == 600
+    assert components["inference"]["deployment"]["type"] == "disaggregated"
+
+
+def test_default_moe_backend_env_applies_only_when_unset(monkeypatch):
+    monkeypatch.delenv("PRL_DEFAULT_MOE_BACKEND", raising=False)
+    assert not hasattr(InferenceConfig().to_namespace(), "moe_backend")
+
+    monkeypatch.setenv("PRL_DEFAULT_MOE_BACKEND", "triton")
+    assert InferenceConfig().to_namespace().moe_backend == "triton"
+    assert InferenceConfig(vllm={"moe_backend": "flashinfer_trtllm"}).to_namespace().moe_backend == "flashinfer_trtllm"
+
+
+def test_for_pd_role_sets_multi_node_dp_sizes():
+    from prime_rl.utils.config import dump_pd_components
+
+    config = InferenceConfig(
+        deployment={
+            "type": "disaggregated",
+            "prefill_nodes_per_replica": 2,
+            "decode_nodes_per_replica": 8,
+            "num_prefill_replicas": 4,
+            "num_decode_replicas": 1,
+        },
+        slurm={},
+        vllm={"tensor_parallel_size": 1},
+    )
+    components = dump_pd_components(config)
+    prefill = InferenceConfig(**components["prefill"])
+    decode = InferenceConfig(**components["decode"])
+
+    assert (prefill.vllm.data_parallel_size, prefill.vllm.data_parallel_size_local, prefill.vllm.api_server_count) == (
+        16,
+        8,
+        8,
+    )
+    assert (decode.vllm.data_parallel_size, decode.vllm.data_parallel_size_local, decode.vllm.api_server_count) == (
+        64,
+        8,
+        8,
+    )
+
+
+def test_served_eval_accepts_uniform_per_rank_roles_for_internal_dp():
+    from prime_rl.configs.eval import ServedEvalConfig
+
+    source = [{"env": {"taskset": {"id": "harbor"}}}]
+    cfg = ServedEvalConfig(
+        source=source,
+        client={"admin_base_url": ["http://p0:8100/v1", "http://p1:8100/v1", "http://d0:8200/v1"]},
+        inference_metrics_roles=["prefill"] * 16 + ["decode"] * 8,
+    )
+    assert len(cfg.inference_metrics_roles) == 24
+
+    with pytest.raises(ValidationError, match="inference_metrics_roles"):
+        ServedEvalConfig(
+            source=source,
+            client={"admin_base_url": ["http://p0:8100/v1", "http://d0:8200/v1"]},
+            inference_metrics_roles=["prefill", "decode", "prefill", "decode"],
+        )
+
+
 CUSTOM_RENDERER_SOURCE = """
 from typing import Literal
 

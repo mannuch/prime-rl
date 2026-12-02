@@ -10,6 +10,7 @@ from pydantic_config import BaseConfig as BaseConfig  # noqa: F401
 from pydantic_config import cli  # noqa: F401
 
 if TYPE_CHECKING:
+    from prime_rl.configs.inference import InferenceConfig
     from prime_rl.configs.rl import RLConfig
 
 
@@ -28,6 +29,19 @@ def dump_resolved_config(config: BaseModel, exclude: set[str] | dict[str, Any] |
     return config.model_dump(exclude=exclude, mode="json")
 
 
+def dump_pd_components(inference: "InferenceConfig") -> dict[str, dict]:
+    if inference.deployment.type != "disaggregated":
+        return {}
+    out: dict[str, dict] = {}
+    for role in ("prefill", "decode"):
+        role_config = dump_resolved_config(
+            inference.for_pd_role(role), exclude={"deployment", "slurm", "output_dir", "dry_run"}
+        )
+        role_config["router"] = None
+        out[role] = role_config
+    return out
+
+
 def dump_rl_components(config: "RLConfig") -> dict[str, dict]:
     """Serialize a validated RL config without importing launchers or writing files.
 
@@ -39,11 +53,30 @@ def dump_rl_components(config: "RLConfig") -> dict[str, dict]:
         "orchestrator": dump_resolved_config(config.orchestrator),
     }
     if config.inference is not None:
-        inference = dump_resolved_config(config.inference, exclude={"deployment", "slurm", "output_dir", "dry_run"})
-        if config.deployment.type == "multi_node":
-            inference["router"] = None
-        components["inference"] = inference
+        exclude = {"slurm", "output_dir", "dry_run"}
+        if config.inference.deployment.type != "disaggregated":
+            exclude.add("deployment")
+        components["inference"] = dump_resolved_config(config.inference, exclude=exclude)
     return components
+
+
+def resolve_client_roles(num_clients: int, roles: list[str | None] | None) -> list[str | None]:
+    """Collapse uniform per-rank P/D role blocks when one admin client fronts all ranks of a pod."""
+    if roles is None:
+        return [None] * num_clients
+    if len(roles) == num_clients:
+        return list(roles)
+    if num_clients > 0 and len(roles) % num_clients == 0:
+        stride = len(roles) // num_clients
+        collapsed: list[str | None] = []
+        for start in range(0, len(roles), stride):
+            chunk = roles[start : start + stride]
+            if not all(role == chunk[0] for role in chunk):
+                break
+            collapsed.append(chunk[0])
+        else:
+            return collapsed
+    raise ValueError(f"Got {len(roles)} inference metric role(s) for {num_clients} admin client(s)")
 
 
 def find_package_resource(subdir: str) -> Path | None:
