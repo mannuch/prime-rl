@@ -38,7 +38,7 @@ from prime_rl.configs.blocks.ckpt import ResumeConfig, ckpt_output_dir
 from prime_rl.configs.components.trainer.ckpt import TrainerCheckpointConfig
 from prime_rl.configs.components.trainer.model import TrainerModelConfig
 from prime_rl.trainer.ckpt_sync import METADATA_FILE, get_remote_steps, remove_remote_step
-from prime_rl.trainer.data import with_workers
+from prime_rl.trainer.data import load_dataloader_state, with_workers
 from prime_rl.trainer.lora import has_lora_layers
 from prime_rl.trainer.models.base import PreTrainedModelPrimeRL
 from prime_rl.trainer.models.conversion_ops import view_mapping
@@ -607,6 +607,15 @@ class CheckpointManager:
             if self.world.local_rank == 0:
                 self.sync = self._start_sync()
 
+    def flush(self) -> None:
+        """Wait for any pending local write and for queued remote sync commands to finish."""
+        self.wait()
+        if self.remote is None:
+            return
+        self._send("flush")
+        self._receive("flushed")
+        torch.distributed.barrier(group=get_dcp_group())
+
     def close(self) -> None:
         """Wait for the pending save, then for the sync process to run its queued commands and exit."""
         self.wait()
@@ -760,7 +769,7 @@ class CheckpointManager:
                     raise RuntimeError(
                         f"Couldn't fallback to using the master rank's dataloader checkpoint, because dataloder checkpoint was not found at path {dataloader_path}. Cannot resume training."
                     )
-            state = torch.load(dataloader_path, weights_only=False)
+            state = load_dataloader_state(dataloader_path)
             dataloader.load_state_dict(with_workers(state, dataloader.num_workers))
 
         self.logger.debug(f"Loaded training checkpoint in {format_time(time.perf_counter() - start_time)}")
