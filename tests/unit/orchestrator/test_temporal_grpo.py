@@ -7,7 +7,7 @@ import pytest
 import verifiers.v1 as vf
 from verifiers.v1.types import AssistantMessage, UserMessage
 
-from prime_rl.configs.algorithm import TemporalGRPOAlgoConfig
+from prime_rl.configs.blocks.algorithm import TemporalGRPOAlgoConfig
 from prime_rl.orchestrator.algo.temporal_grpo import (
     StageRecord,
     StageRecordError,
