@@ -1,9 +1,8 @@
 """Algorithm abstraction: the rollout model and the per-token training signal.
 
 An algorithm is a named, self-contained config — a discriminated union keyed
-on ``type`` (``grpo``, ``max_rl``, ``rae``, ``hierarchical_grpo``,
-``temporal_grpo``, ``temporal_grpo_continuous``, ``opd``, ``opsd``, ``sft``,
-``echo``, ``debug``).
+on ``type`` (``grpo``, ``max_rl``, ``rae``, ``hierarchical_grpo``, ``temporal_grpo``,
+``temporal_grpo_continuous``, ``opd``, ``opsd``, ``sft``, ``echo``, ``debug``).
 The bundle *is* the algorithm: each variant carries
 its credit-assignment / loss-routing parameters and any model it references,
 and its class defaults are the vetted setting — ``type = "opd"`` with a
@@ -239,14 +238,12 @@ class RAEAlgoConfig(BaseAlgoConfig):
 
 
 class TemporalGRPOAlgoConfig(BaseAlgoConfig):
-    type: Literal["temporal_grpo"] = "temporal_grpo"
-    """Temporal GRPO (arXiv:2608.13026): stage-conditioned credit. Each rollout
-    is split into ordered stage intervals read from ``trace.info[stage_key]``;
-    stage k's advantage compares only rollouts that entered stage k, and is
-    assigned only to that stage's tokens. The final stage is the task reward.
-    Groups without a consistent stage record fall back to GRPO credit."""
+    """Temporal GRPO (arXiv:2608.13026): stage-conditioned credit. Each rollout is split into ordered stage
+    intervals read from ``trace.info[stage_key]``; stage k's advantage compares only rollouts that entered
+    stage k, and is assigned only to that stage's tokens. The final stage is the task reward. Groups without
+    a consistent stage record fall back to GRPO credit."""
 
-    action_loss_type: ClassVar[ActionLossType] = "rl"
+    type: Literal["temporal_grpo"] = "temporal_grpo"
 
     stage_key: str = "stages"
     """Key in ``trace.info`` holding the env's ordered intermediate-stage record."""
@@ -262,21 +259,13 @@ class TemporalGRPOAlgoConfig(BaseAlgoConfig):
 
 
 class TemporalGRPOContinuousAlgoConfig(BaseAlgoConfig):
-    type: Literal["temporal_grpo_continuous"] = "temporal_grpo_continuous"
-    """Temporal GRPO with continuous stage rewards. Reads the same stage record
-    as ``temporal_grpo``; each entry may carry a ``reward`` (default: 1 if the
-    stage was completed, 0 if not), and the task reward is paid in the stage
-    the rollout ended in. Stage k's advantage is its reward, plus the group's
-    value of the next stage if it completed k, minus the group's value of
-    stage k — a stage's value being the mean reward-to-go of the rollouts that
-    entered it. With binary stage rewards and ``std_normalize`` on, this is
-    the paper's rule, i.e. ``temporal_grpo`` with ``std_normalize`` on.
-    A completed entry may also carry a ``value``, the env's estimate of the
-    return still expected from the state it handed off; it is paid to that
-    stage and charged to the next, so the return is unchanged and each stage
-    is judged on what it added to the state it received."""
+    """Temporal GRPO with continuous stage rewards. Reads the same stage record as ``temporal_grpo``; each
+    entry may carry a ``reward`` (default: 1 if completed, 0 if not), and the task reward is paid in the stage
+    the rollout ended in. Stage k's advantage is its TD error: its reward, plus the group's value of the next
+    stage if it completed k, minus the group's value of stage k (the mean reward-to-go of its entrants). A
+    completed entry may also carry a ``value`` or ``score`` for the state it hands off; see docs/algorithms.md."""
 
-    action_loss_type: ClassVar[ActionLossType] = "rl"
+    type: Literal["temporal_grpo_continuous"] = "temporal_grpo_continuous"
 
     stage_key: str = "stages"
     """Key in ``trace.info`` holding the env's ordered intermediate-stage record."""
