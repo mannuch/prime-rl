@@ -8,6 +8,7 @@ import verifiers.v1 as vf
 from verifiers.v1.types import AssistantMessage, UserMessage
 
 from prime_rl.configs.blocks.algorithm import TemporalGRPOAlgoConfig
+from prime_rl.orchestrator.algo.base import is_solved_none
 from prime_rl.orchestrator.algo.temporal_grpo import (
     StageRecord,
     StageRecordError,
@@ -173,3 +174,6 @@ def test_stage_credit_reaches_each_branch():
     assert credited[0] == {(b1, 2): 0.5, (b1, 3): 0.5, (b1, 4): 0.0, (b1, 5): 0.0, (b2, 6): 0.0}
     assert credited[1] == {(b1, 2): -0.5, (b1, 3): -0.5, (b1, 4): -0.5, (b1, 5): -0.5, (b2, 6): -0.5}
     assert all(head.traces[0].metrics["temporal_grpo/fallback"] == 0.0 for head in heads)
+    # Neither rollout solves the task, so the sink scores this group only because the algorithm opts in.
+    assert is_solved_none(head.traces[0] for head in heads)
+    assert not algorithm.skip_solved_all_and_none

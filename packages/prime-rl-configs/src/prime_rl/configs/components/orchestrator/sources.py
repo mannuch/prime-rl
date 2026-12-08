@@ -107,8 +107,9 @@ class TrainSourceConfig(EnvConfig):
 
     curriculum: CurriculumConfig | None = None
     """User-authored task sampler and admission gates. None uses the default difficulty-pool
-    sampler on finite RL sources (excluding ``debug``), and the standard sampler on streaming
-    tasksets, ``debug``, and distillation algorithms (``opd``, ``opsd``, ``sft``)."""
+    sampler on finite RL sources (excluding ``debug`` and the temporal algorithms), and the standard
+    sampler on streaming tasksets, ``debug``, the temporal algorithms (``temporal_grpo``,
+    ``temporal_grpo_continuous``), and distillation algorithms (``opd``, ``opsd``, ``sft``)."""
 
     @model_validator(mode="after")
     def validate_policy_sampling(self):
