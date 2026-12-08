@@ -615,6 +615,10 @@ class TemporalGRPOContinuousAlgorithm(Algorithm):
     """Temporal GRPO with per-stage scalar rewards. Groups whose traces lack a
     consistent stage record fall back to plain group-mean GRPO credit."""
 
+    # Scores every group: a group where no rollout solves the task still credits the stages its
+    # rollouts reached, and stage rewards can take a reward past 1 without solving it.
+    skip_solved_all_and_none = False
+
     def __init__(self, config: TemporalGRPOContinuousAlgoConfig, clients: InferenceClient):
         super().__init__(config, clients)
         self.stage_key = config.stage_key
