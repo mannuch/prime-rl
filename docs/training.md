@@ -257,6 +257,8 @@ columns.messages = "conversation"
 - **Resume.** The data state is the count of draws of every source. With the same sources, weights, GPUs, model-parallel layout and `num_workers`, a resume continues the draws exactly; `batch_size` may change, since the draws do not depend on it. The sources, their weights, the number of GPUs, the model-parallel layout (e.g. `model.cp`) and `num_workers` may change too. Sources match by name, as in pretraining: a kept source continues its draws, an added one (also a renamed one) starts at its first, and a removed one stops. From a change of the mixture on, the sources take turns by their draws since the change, so the new shares hold at once. Any of these changes starts every dataloader worker of every rank at the furthest draw that any saved worker had reached: a worker that was behind skips its draws up to there (at most the gap between the workers), every worker drops its sample drawn but not yet packed, and the rows of kept sources among them come back in the next pass. A checkpoint from before the mixture was recorded always starts that way and resumes with the configured weights. A resume stops with an error if a kept source's number of rows changed, or if such an older checkpoint has other sources than the configured ones.
 - **Validation.** `[val.data]` takes sources in the same shape. Every validation reads one epoch: without weights, every row of every source once.
 
+For shuffled SFT, each worker builds the same seeded NumPy permutation as Hugging Face Datasets at the start of a source pass. Allow temporary space for one native integer per row. With a single source, each worker keeps only the indices it will draw. With a mixture, each worker keeps an index per row of each active source. Indices use four bytes up to 2^32 rows per source and eight bytes above that.
+
 ### Dataset Format
 
 Two accepted layouts:
@@ -349,7 +351,7 @@ num_train_gpus = 1  # trainer
 num_infer_gpus = 1  # inference
 ```
 
-The launcher starts the inference server, one env worker pool per eval source, and an online-eval process next to the trainer (it logs to `logs/attempt_<n>/eval.log`). NCCL is the default weight transport; set `[weight_broadcast] type = "modelexpress"` to send the weights through [ModelExpress](model-express.md) instead. The trainer broadcasts weights at startup (fail-fast) and at every step an eval env is due, Every broadcast runs the same four-stage handshake in `broadcasts/step_{n}`: the trainer offers the version (`.sender_ready`) and blocks, the online-eval process acknowledges (`.receiver_ready`), then the trainer transfers (`.started`) and commits (`.finished`). It runs the due envs sequentially per broadcast, so every epoch measures exactly one policy version. Set `[weight_broadcast] type = "filesystem"` to reload weights from disk instead. Externally managed inference, and LoRA without `model.lora.merge_for_inference`, use filesystem broadcast automatically. The base model is evaluated before the first step (disable with `eval.skip_first_step`), and the final broadcast always fires every env. In-flight eval episodes are cancelled by default when the next checkpoint is ready, so stale evals do not delay a weight update. Set `eval.cancel_on_new_checkpoint = false` to drain every triggered epoch instead. The trainer can idle while it waits for slow evals. They are sized by the same adaptive concurrency controller as the orchestrator; bound it with `[eval.concurrency]` (`min_inflight` / `max_inflight`; set them equal for fixed concurrency).
+`deployment.num_infer_gpus` defaults to 0 for SFT, since only online evals use inference, so a run with an `[inference]` block sets it. The launcher starts the inference server, one env worker pool per eval source, and an online-eval process next to the trainer (it logs to `logs/attempt_<n>/eval.log`). NCCL is the default weight transport; set `[weight_broadcast] type = "modelexpress"` to send the weights through [ModelExpress](model-express.md) instead. The trainer broadcasts weights at startup (fail-fast) and at every step an eval env is due, Every broadcast runs the same four-stage handshake in `broadcasts/step_{n}`: the trainer offers the version (`.sender_ready`) and blocks, the online-eval process acknowledges (`.receiver_ready`), then the trainer transfers (`.started`) and commits (`.finished`). It runs the due envs sequentially per broadcast, so every epoch measures exactly one policy version. Set `[weight_broadcast] type = "filesystem"` to reload weights from disk instead. Externally managed inference, and LoRA without `model.lora.merge_for_inference`, use filesystem broadcast automatically. The base model is evaluated before the first step (disable with `eval.skip_first_step`), and the final broadcast always fires every env. In-flight eval episodes are cancelled by default when the next checkpoint is ready, so stale evals do not delay a weight update. Set `eval.cancel_on_new_checkpoint = false` to drain every triggered epoch instead. The trainer can idle while it waits for slow evals. They are sized by the same adaptive concurrency controller as the orchestrator; bound it with `[eval.concurrency]` (`min_inflight` / `max_inflight`; set them equal for fixed concurrency).
 
 #### Multi-Node Trainer and Inference Pool
 
@@ -530,6 +532,7 @@ The checkpoint holds the same state that a synchronous save at that step would w
 Some things to know:
 
 - **Host memory.** Each rank keeps pinned host buffers about the size of its checkpoint shard (model plus optimizer state), and reuses them for every save. On a node, this adds up to the node's share of the full checkpoint. With optimizer offload, this comes on top of the offloaded state itself.
+- **Planning once.** DCP plans the first save of a trainer process: rank 0 gathers every rank's plan, then builds and checks the global plan. Later saves, synchronous ones too, reuse that plan while every rank's checkpointed tensors keep their names, shapes, shards and dtypes and the state dict keeps its nesting; a rank whose plan changed in any of these sends it, and rank 0 plans again. At scale the planning takes seconds, which the writer thread would otherwise spend on every save while training runs.
 - **One save at a time.** A save first waits for the previous write to finish. If the checkpoint interval is shorter than a write takes, the trainer waits for the write.
 - **Completeness.** DCP writes `trainer/.metadata` after every rank has written its shards. A resume skips any step whose trainer checkpoint has no `.metadata`, for example one that was still being written when the job died. `keep_last` and `keep_interval` only count checkpoints that finished writing, so cleanup never deletes the newest finished checkpoint to make room for one that is still in flight.
 - **Failures.** If a background write fails, the trainer raises its error at the next optimizer step, the next save or the end of training, and stops. The final checkpoint, and any checkpoint requested through the control API, is written before the trainer exits or reports it as saved.
@@ -701,6 +704,28 @@ The trainer also lists the checkpoints in its checkpoint dir, ascending by step.
 curl localhost:8040/v1/checkpoints
 # {"checkpoints": [{"step": 10, "complete": true}, {"step": 12, "complete": false}]}
 ```
+
+For remote checkpoints, `complete` requires committed trainer metadata in the object store.
+A failed upload remains trainer-owned until every node has finished its writes. The trainer then
+reports `phase: failed` and relinquishes the step to recovery. A missing transfer or a disconnected
+stream never signals a handoff. Later steps can still upload. Flush and shutdown report an error
+if the latest upload failed.
+
+### Live progress
+
+`GET /v1/progress` streams server-sent events named `progress` with JSON snapshots from each control server.
+Each connection starts with the latest snapshot. Phase and step changes wake readers immediately.
+Within a phase, the orchestrator samples batch and evaluation counts at most every 250 ms.
+Transfer counters update as files and ranges finish. Slow readers receive the latest snapshot.
+FastAPI sends keepalive comments on idle connections. Reconnecting returns the current snapshot.
+
+```bash
+curl -NfsS localhost:8040/v1/progress -H "$AUTH"  # trainer and checkpoint transfer
+curl -NfsS localhost:8041/v1/progress -H "$AUTH"  # batch, evaluation and in-flight counts
+```
+
+Report a phase with `controller.progress.report("training", step=progress.step)`.
+Each call replaces the component snapshot in memory. Keep credentials, prompts and configuration out of reports.
 
 ### Updating the Config Live
 

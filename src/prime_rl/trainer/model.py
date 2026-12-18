@@ -1,6 +1,7 @@
 import importlib.metadata
 import importlib.util
 import os
+import re
 import sys
 import time
 import types
@@ -12,7 +13,6 @@ from typing import cast
 # modules with implementations that have incompatible CUDA requirements.
 os.environ.setdefault("USE_HUB_KERNELS", "NO")
 
-import fla.utils
 import torch
 import torch._dynamo
 import torch.distributed as dist
@@ -53,21 +53,23 @@ from prime_rl.trainer.models import (
     get_custom_vlm_cls,
     supports_custom_impl,
 )
-from prime_rl.trainer.models.deepseek_v4.attention import DeepseekV4Indexer
-from prime_rl.trainer.models.deepseek_v41.attention import DeepseekV41Indexer
 from prime_rl.trainer.models.fusions import (
     apply_model_fusions,
     get_fsdp_shard_placement_fn,
     get_model_packed_parameters,
     write_back_loaded_packed_parameters,
 )
-from prime_rl.trainer.models.glm_moe_dsa.sparse_mla_attention import Indexer
-from prime_rl.trainer.models.layers.fp8_linear import replace_linear_with_fp8_blockwise_linear
+from prime_rl.trainer.models.layers.fp8_linear import (
+    Float8BlockwiseLinear,
+    all_gather_linear_weight_in_fp8,
+    replace_linear_with_fp8_blockwise_linear,
+)
 from prime_rl.trainer.models.layers.lm_head import TokenSupport, inject_prime_lm_head
 from prime_rl.trainer.models.layers.moe import MoE
 from prime_rl.trainer.models.layers.mxfp8_linear import replace_linear_with_mxfp8_linear
 from prime_rl.trainer.models.layers.ngram import NGramTable
-from prime_rl.trainer.models.qwen3_8_flash_next.indexer import SparseAttentionIndexer
+from prime_rl.trainer.models.layers.quantized_weights import num_masters, state_dict_holds_masters
+from prime_rl.trainer.models.layers.sparse_indexer import SparseIndexer
 from prime_rl.trainer.moe_runtime import configure_moe_runtime
 from prime_rl.trainer.ngram_runtime import configure_ngram_runtime
 from prime_rl.trainer.parallel_dims import ParallelDims
@@ -151,7 +153,7 @@ def freeze_sparse_indexer(model: nn.Module) -> None:
     num_frozen = 0
 
     for module in model.modules():
-        if isinstance(module, (Indexer, DeepseekV4Indexer, DeepseekV41Indexer, SparseAttentionIndexer)):
+        if isinstance(module, SparseIndexer):
             for param in module.parameters():
                 param.requires_grad = False
                 num_frozen += 1
@@ -691,6 +693,11 @@ def setup_fsdp(model: nn.Module, config: TrainerModelConfig, parallel_dims: Para
         ignored_params=ignored_params or None,
     )
     model.set_reduce_scatter_max_input_buffers(config.reduce_scatter_max_input_buffers)
+    if config.bf16_grad_transport:
+        from prime_rl.trainer.distributed.bf16_grad_transport import use_bf16_grad_transport
+
+        groups = use_bf16_grad_transport(model, ranks_per_node=get_world().local_world_size)
+        get_logger().info(f"FSDP reduce-scatters {len(groups)} parameter groups with BF16 gradient transport")
 
     if not parallel_dims.ep_enabled:
         return
@@ -843,8 +850,9 @@ def reshard_module(model: nn.Module):
 
 
 def apply_ac(model: nn.Module, ac_config: ActivationCheckpointConfig):
-    # FLA's metadata cache must not skip operations during checkpoint replay.
-    fla.utils.FLA_DISABLE_TENSOR_CACHE = True
+    # FLA's metadata cache must not skip operations during checkpoint replay. A model that uses FLA has imported it.
+    if (fla_utils := sys.modules.get("fla.utils")) is not None:
+        fla_utils.FLA_DISABLE_TENSOR_CACHE = True
     language_model = get_language_model(model)
     matched_module_targets: set[str] = set()
     wrap_block = get_activation_checkpoint_wrapper(ac_config, matched_module_targets)
@@ -1037,26 +1045,6 @@ def _is_flash_attn_3_available() -> bool:
     return True
 
 
-def _validate_flash_attn_4_installed() -> None:
-    """Validate that flash-attn-cute is installed and not overwritten by flash-attn.
-
-    Both flash-attn and flash-attn-cute ship a `flash_attn.cute` sub-package.
-    When both extras are installed, the older stub from flash-attn can shadow the
-    real implementation.  We detect this by checking the line count of the interface
-    module (the real one is >1000 lines).
-    """
-    import flash_attn.cute.interface as fa4_interface
-
-    with open(fa4_interface.__file__, "r") as f:
-        num_lines = sum(1 for _ in f)
-
-    if num_lines < 1000:
-        raise ValueError(
-            "flash-attn-cute has probably been overwritten by flash-attn, "
-            "run `scripts/fix-flash-attn-cute.sh` to fix this behaviour."
-        )
-
-
 def resolve_auto_attn(config: TrainerModelConfig) -> None:
     """Resolve ``attn='auto'`` to a concrete flash attention implementation based on GPU architecture.
 
@@ -1078,6 +1066,29 @@ def resolve_auto_attn(config: TrainerModelConfig) -> None:
     config.attn = resolved
 
 
+def apply_fp8_linear_all_gather(model: nn.Module, config: TrainerModelConfig, parallel_dims: ParallelDims) -> None:
+    """Make FSDP all-gather the FP8 linears' weights as FP8 blocks where ``model.quantization.quantized_all_gather``
+    is set. Call before ``fully_shard``."""
+    quant = config.quantization
+    if not (isinstance(quant, FP8Config) and quant.quantized_all_gather):
+        return
+    shard_size = parallel_dims.get_mesh("dp_shard_cp").size()
+    skipped = []
+    for name, module in model.named_modules():
+        # Fused projections leave their source linears in place with no weight
+        if type(module) is not Float8BlockwiseLinear or module.weight is None:
+            continue
+        if any(re.search(pattern, name) for pattern in quant.all_gather_ignore_patterns):
+            continue
+        if not all_gather_linear_weight_in_fp8(module, shard_size):
+            skipped.append(name)
+    if skipped:
+        get_logger().warning(
+            f"{len(skipped)} FP8 linears keep the bf16 all-gather (their rows are not whole 128-row blocks over "
+            f"{shard_size} FSDP ranks): {', '.join(skipped[:10])}{', ...' if len(skipped) > 10 else ''}"
+        )
+
+
 def setup_model(
     config: TrainerModelConfig,
     parallel_dims: ParallelDims,
@@ -1089,9 +1100,6 @@ def setup_model(
         raise ValueError(
             "Flash attention 3 is only supported if the flash_attn_3 package is installed. Install with `uv pip install 'flash-attn-3 @ git+https://github.com/Dao-AILab/flash-attention.git@main#subdirectory=hopper' --no-build-isolation`"
         )
-
-    if config.attn == "flash_attention_4":
-        _validate_flash_attn_4_installed()
 
     logger = get_logger()
 
@@ -1143,6 +1151,10 @@ def setup_model(
     for module in get_fp32_modules(model):
         module.to(torch.float32)
 
+    apply_fp8_linear_all_gather(model, config, parallel_dims)
+    # Quantized all-gather masters (the FP8 linears' and experts'), checked after fully_shard
+    num_wrapped = num_masters(model)
+
     # the right order is AC -> Compile -> FSDP
     if config.ac is not None:
         if config.ac.token_chunk_size is not None and parallel_dims.ep not in (1, parallel_dims.cp):
@@ -1156,6 +1168,7 @@ def setup_model(
         apply_compile(model, config.compile)
 
     setup_fsdp(model, config, parallel_dims)
+    state_dict_holds_masters(model, num_wrapped)
 
     if loading_from_checkpoint_later:
         logger.warning(

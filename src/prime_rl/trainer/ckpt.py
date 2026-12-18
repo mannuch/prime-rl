@@ -8,6 +8,7 @@ import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable
@@ -21,7 +22,7 @@ import torch
 from obstore.exceptions import NotFoundError
 from obstore.store import ObjectStore, from_url
 from torch import nn
-from torch.distributed.checkpoint import FileSystemWriter, StorageReader
+from torch.distributed.checkpoint import DefaultSavePlanner, FileSystemWriter, StorageReader
 from torch.distributed.checkpoint.filesystem import DEFAULT_SUFFIX
 from torch.distributed.checkpoint.metadata import Metadata
 from torch.distributed.checkpoint.planner import SavePlan, SavePlanner, WriteItem
@@ -44,6 +45,7 @@ from prime_rl.configs.blocks.ckpt import ResumeConfig, ckpt_output_dir, is_remot
 from prime_rl.configs.blocks.model import TokenizerConfig
 from prime_rl.configs.components.trainer.ckpt import TrainerCheckpointConfig
 from prime_rl.configs.components.trainer.model import TrainerModelConfig
+from prime_rl.control.progress import Progress as LiveProgress
 from prime_rl.trainer.ckpt_reader import StreamingObjectStoreReader
 from prime_rl.trainer.ckpt_sync import pull_model_files
 from prime_rl.trainer.data import load_dataloader_state, with_workers
@@ -59,6 +61,7 @@ from prime_rl.trainer.models.fusions import (
 from prime_rl.trainer.models.layers.lora import LoRAGroupedExperts, LoRALinear, LoRAModule
 from prime_rl.trainer.optim import OffloadOptimizer, OptimizerLike
 from prime_rl.trainer.pretrain.data import saved_data_state_from_loader_state
+from prime_rl.trainer.sync_replies import SyncReplies
 from prime_rl.trainer.utils import DCP_TIMEOUT, empty_pinned, get_dcp_group, master_value, run_on_local_master
 from prime_rl.trainer.world import get_world
 from prime_rl.utils.ckpt_store import (
@@ -180,6 +183,27 @@ def _chunk_write_items(items: list[WriteItem], max_file_bytes: int) -> list[list
     return files
 
 
+class CheckpointSavePlanner(DefaultSavePlanner):
+    """DCP's save planner with plan caching: after a process's first save, a rank sends its local plan to rank 0 only
+    when it changed, and rank 0 reuses the cached global plan and metadata otherwise.
+
+    DCP alone counts a plan as unchanged when its write items keep their names, offsets and sizes, so a change to a
+    tensor's dtype or to the state dict's nesting would leave a stale ``.metadata``. This planner resends on any
+    difference. Rank 0 merges cached plans by position in the group, so each save path, which always runs on the same
+    process group, caches under its own ``cache_key``."""
+
+    def __init__(self, cache_key: str):
+        super().__init__(enable_plan_caching=True)
+        self._cached_plans_key = f"{type(self).__name__}/{cache_key}"
+
+    def create_local_plan(self) -> SavePlan:
+        plan = super().create_local_plan()
+        if not plan.usable and self.plan != SavePlanner._cached_save_plan[self._cached_plans_key]:
+            self._pending_local_plan = self.plan
+            return self.plan
+        return plan
+
+
 class CheckpointWriter(FileSystemWriter):
     """DCP's file writer, with each rank's shard split into files of at most ``max_file_bytes``.
 
@@ -190,7 +214,11 @@ class CheckpointWriter(FileSystemWriter):
     node training GLM-4.5-Air with full offload. With bounded files that copy is at most about two files per writer thread.
 
     Model weights (``app.model.*``) are placed in their own layer-ordered files ahead of optimizer/progress tensors so
-    ``ckpt_sync`` can upload and commit inference weights first without uploading optimizer state."""
+    ``ckpt_sync`` can upload and commit inference weights first without uploading optimizer state.
+
+    With ``CheckpointSavePlanner``, a save after the first sees empty plans in ``prepare_local_plan`` and
+    ``prepare_global_plan``, and ``write_data`` gets the final plan cached from an earlier save. Keep per-save state
+    out of the ``prepare_*`` hooks: it would not reach ``write_data``."""
 
     def __init__(self, path: Path, max_file_bytes: int = MAX_CHECKPOINT_FILE_BYTES, **kwargs: Any):
         super().__init__(path, **kwargs)
@@ -745,7 +773,10 @@ class CheckpointManager:
         self.remote_steps: list[int] = []
         self.stale_remote_steps: set[int] = set()
         self.stale_orchestrator_versions: dict[int, str] = {}
+        self.live_progress = LiveProgress()
         self.sync: subprocess.Popen | None = None
+        self.replies: SyncReplies | None = None
+        self._reply_thread: threading.Thread | None = None
         self._remote_source: _RemoteCheckpointSource | None = None
         self._local_step_ready: dict[int, bool] = {}
         if config.remote is not None:
@@ -804,6 +835,8 @@ class CheckpointManager:
         self._send("exit")
         self.sync.stdin.close()
         exit_code = self.sync.wait()
+        if self._reply_thread is not None:
+            self._reply_thread.join()
         self.sync = None
         if exit_code != 0:
             raise RuntimeError(f"The checkpoint sync process exited with code {exit_code}, see its error above")
@@ -938,7 +971,12 @@ class CheckpointManager:
 
         if not self.config.async_save:
             self._write_files(path, dataloader_state, get_dcp_group(), stale_remote)
-            dcp_save({"app": app_state}, storage_writer=CheckpointWriter(path), process_group=get_dcp_group())
+            dcp_save(
+                {"app": app_state},
+                storage_writer=CheckpointWriter(path),
+                planner=CheckpointSavePlanner("sync"),
+                process_group=get_dcp_group(),
+            )
             self.logger.debug(f"Saved training checkpoint in {format_time(time.perf_counter() - start_time)}")
             return None
         return self._async_save(app_state, path, dataloader_state, stale_remote, start_time)
@@ -1021,7 +1059,12 @@ class CheckpointManager:
         # The default writer's copy-ahead loader syncs the thread's current stream, which is the default
         # stream training runs on, about once per tensor. The staged tensors are already in pinned host memory.
         writer = CheckpointWriter(path, per_thread_copy_ahead=0)
-        dcp_save(staging.wait(), storage_writer=writer, process_group=self.write_group)
+        dcp_save(
+            staging.wait(),
+            storage_writer=writer,
+            planner=CheckpointSavePlanner("async"),
+            process_group=self.write_group,
+        )
 
     def _build_mapping(self, model: nn.Module) -> None:
         """Build the prime -> HF conversion of the saved model weights (``mapping.json``), so a reader can
@@ -1145,7 +1188,7 @@ class CheckpointManager:
             prefix=f"step_{remote_source.step}/trainer",
             metadata=metadata,
             step=remote_source.step,
-            progress_dir=self.ckpt_dir,
+            on_progress=self.live_progress.report_transfer,
             world_size=self.world.world_size,
             local_world_size=self.world.local_world_size,
             is_master=self.world.is_master,
@@ -1360,6 +1403,9 @@ class CheckpointManager:
         self.ckpt_steps = [step for step in self.ckpt_steps if step in steps_to_keep]
         self.remote_steps = [step for step in self.remote_steps if step in remote_steps_to_keep]
 
+    def released_uploads(self) -> set[int]:
+        return self.replies.released() if self.replies is not None else set()
+
     def _check_sync(self) -> None:
         if (exit_code := self.sync.poll()) is not None:
             raise RuntimeError(f"The checkpoint sync process exited with code {exit_code}, see its error above")
@@ -1368,7 +1414,8 @@ class CheckpointManager:
         """Block on the local sync process's answer. Only the local rank 0 owns one."""
         if self.sync is None:
             return
-        answer = self.sync.stdout.readline().strip()
+        assert self.replies is not None
+        answer = self.replies.answers.get()
         if answer != expected:
             self._check_sync()
             raise RuntimeError(f"The checkpoint sync process answered {answer!r} instead of {expected!r}")
@@ -1391,8 +1438,20 @@ class CheckpointManager:
             f"--node-rank={self.world.rank // self.world.local_world_size}",
             f"--num-nodes={self.world.num_nodes}",
             f"--ranks-per-node={self.world.local_world_size}",
+            "--report-progress",
         ]
-        return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        store = torch.distributed.distributed_c10d._get_default_store() if self.world.num_nodes > 1 else None
+        self.replies = SyncReplies(self.world.rank // self.world.local_world_size, self.world.num_nodes, store)
+        sync = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert sync.stdout is not None
+        self._reply_thread = threading.Thread(
+            target=self.replies.consume,
+            args=(sync.stdout, self.live_progress.report_transfer),
+            daemon=True,
+            name="ckpt-replies",
+        )
+        self._reply_thread.start()
+        return sync
 
 
 def prepare_resumed_model_files(
