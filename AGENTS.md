@@ -69,8 +69,9 @@ Write tests as plain functions with pytest fixtures. Don't use class-based tests
 `prime-rl` owns run config resolution and process launch; external orchestrators (such as `prime-factory-operator`) only materialize infrastructure.
 
 - Put role-specific vLLM flags, parallelism, kernel workarounds, role env vars, and router/transport settings in `prime-rl-configs` (`InferenceSection.engine_config(role=...)`, `components()`, `dump_components`), never only in SLURM templates.
-- Ship `[project.scripts]` entrypoints (like `router` and `engine`) for non-trivial role/service startup, reading mounted JSON configs plus minimal pod inputs (`POD_IP`, `JOB_COMPLETION_INDEX`, peer URLs).
-- Keep orchestrator helpers (like `resolve_client_roles`) compatible with both SLURM per-rank external LB and Kubernetes per-pod internal DP.
+- Ship `[project.scripts]` entrypoints (like `router` and `engine`) for non-trivial role/service startup. Each reads its mounted JSON config plus the wiring env (`PRL_HOSTS`, `PRL_COMPONENT`, `PRL_NODE_RANK`), and derives every peer address from them. Never add a launcher-specific env var or CLI flag for an address.
+- Every launcher runs engines the same way: `engine @ engine.json` once per node, which starts one API server per local data parallel rank.
+- Put how a component starts in its config class (`command`, `kind`, `admin_token_use()`), where it runs in `placement()`, and its startup (env defaults, token, limits) in the process itself (`prime_rl.utils.startup.start_component`). A launcher only runs `launch.json` (`dump_launch`): the init step, then `<command> @ <key>.json` on each node. The node agent (`prime_rl.entrypoints.node_agent`) does this for the local and SLURM launchers; never give it a component-specific rule.
 
 ## Git
 
@@ -79,6 +80,6 @@ Write tests as plain functions with pytest fixtures. Don't use class-based tests
 ## GitHub
 
 - **Draft PRs**: always create PRs as drafts (`gh pr create --draft`) to avoid triggering CI unnecessarily.
-- **GPU CI**: pushes to a draft PR don't run GPU tests. Pushes to a non-draft PR run only the fast `Tiny (GPU)` job. The full GPU suite runs on the PR's current commit when someone applies the `gpu-ci` label. Only when the user asks, request a run with `gh pr edit <num> --add-label gpu-ci`. The workflow removes the label, so re-add it after new pushes.
+- **GPU CI**: pushes to a draft PR don't run GPU tests. Pushes to a non-draft PR run the fast `Tiny (GPU)` job. The full GPU suite runs on the PR's current commit when someone applies the `gpu-ci` label. Both run only the test groups the PR's changes can break (`scripts/gpu_ci.py`). Only when the user asks, request a run with `gh pr edit <num> --add-label gpu-ci`. The workflow removes the label, so re-add it after new pushes.
 - **Pull requests**: do not include a "test plan" section in PR descriptions unless you actually ran tests to verify the changes or the user explicitly asked for one.
 - **Keep PR descriptions in sync**: every time you push commits to a PR, also update the PR description (`gh pr edit <num> --body-file ...`) so it reflects the current state of the branch — not just what was true when the PR was opened. Preserve any auto-generated blocks (e.g. `<!-- CURSOR_SUMMARY -->`).
