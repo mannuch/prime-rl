@@ -85,8 +85,9 @@ class CurriculumConfig(BaseConfig):
 
     sampler: TaskSamplerConfig | None = None
     """Task selection policy. None uses the difficulty-pool sampler on finite RL sources
-    (excluding ``debug``), and the standard sampler on streaming tasksets, ``debug``, and
-    distillation algorithms (``opd``, ``opsd``, ``sft``)."""
+    (excluding ``debug`` and the temporal algorithms), and the standard sampler on streaming
+    tasksets, ``debug``, the temporal algorithms (``temporal_grpo``, ``temporal_grpo_continuous``),
+    and distillation algorithms (``opd``, ``opsd``, ``sft``)."""
 
     gates: dict[str, AdmissionGateConfig] = Field(default_factory=dict)
     """Named admission policies. Every gate observes every finalized group,
