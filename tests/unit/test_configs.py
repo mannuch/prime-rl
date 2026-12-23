@@ -728,18 +728,42 @@ def test_moe_compute_apply_to_cli(selection, selected):
             'token_copies = "per_rank" is not implemented for transport = "mxfp8"',
         ),
         (
-            {"moe": {"compute": {"type": "deepgemm_fp8", "backend": "grouped", "fp8_all_gather": True}}, "lora": {}},
-            "fp8_all_gather does not support LoRA",
+            {
+                "moe": {"compute": {"type": "deepgemm_fp8", "backend": "grouped", "quantized_all_gather": True}},
+                "lora": {},
+            },
+            "quantized_all_gather does not support LoRA",
+        ),
+        (
+            {"quantization": {"type": "mxfp8", "quantized_all_gather": True}, "offload": "full"},
+            'model.quantization.quantized_all_gather does not support model.offload = "full"',
+        ),
+        (
+            {
+                "moe": {"compute": {"type": "nvfp4", "quantized_all_gather": True}},
+                "fusions": {"shard_fused_on_dim1": True},
+            },
+            "casts each FSDP shard of whole experts",
         ),
         (
             {
                 "ep": 8,
                 "moe": {
-                    "compute": {"type": "deepgemm_fp8", "backend": "gathered", "fp8_all_gather": False},
+                    "compute": {"type": "mxfp8", "quantized_all_gather": True},
+                    "dispatch": {"type": "mega_moe", "precision": "mxfp8"},
+                },
+            },
+            "does not apply to Mega MoE layers",
+        ),
+        (
+            {
+                "ep": 8,
+                "moe": {
+                    "compute": {"type": "deepgemm_fp8", "backend": "gathered", "quantized_all_gather": False},
                     "dispatch": {"type": "torch", "token_copies": "per_rank", "copy_engine": True},
                 },
             },
-            "requires model.moe.compute.fp8_all_gather",
+            "requires model.moe.compute.quantized_all_gather",
         ),
         (
             {"ep": 8, "moe": {"compute": {"type": "deepgemm_fp8", "fp8_dispatch": True}}},
@@ -2373,6 +2397,23 @@ def test_rl_nvfp4_experts_set_up_matching_engines():
         rl({"quantization": "mxfp8"})
     with pytest.raises(ValueError, match="FLASHINFER_NVFP4_4OVER6"):
         rl(nvfp4, {"FLASHINFER_NVFP4_4OVER6": "0"})
+
+
+@pytest.mark.parametrize(
+    ("kv_cache_dtype", "kv_precision", "resolved"),
+    [(None, "auto", "auto"), ("bfloat16", "auto", "bf16"), ("fp8", "auto", "auto"), ("bfloat16", "fp8", "fp8")],
+)
+def test_rl_kv_precision_follows_a_bf16_kv_cache(kv_cache_dtype, kv_precision, resolved):
+    vllm = {"tensor_parallel_size": 1} | ({"kv_cache_dtype": kv_cache_dtype} if kv_cache_dtype else {})
+    config = RLConfig.model_validate(
+        {
+            "trainer": {"model": {"kv_precision": kv_precision}},
+            "orchestrator": {},
+            "inference": {"vllm": vllm},
+            "deployment": {"type": "single_node", "gpus_per_node": 2, "num_train_gpus": 1, "num_infer_gpus": 1},
+        }
+    )
+    assert config.trainer.model.kv_precision == resolved
 
 
 @pytest.mark.parametrize("rollouts", [False, True])

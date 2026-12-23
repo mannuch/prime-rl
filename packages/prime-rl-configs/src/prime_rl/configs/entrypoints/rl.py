@@ -684,8 +684,6 @@ class RLConfig(EntrypointConfig):
     @model_validator(mode="after")
     def validate_deployment(self):
         if self.deployment.type == "multi_node":
-            if self.slurm is None:
-                raise ValueError("Must use SLURM for multi-node deployment.")
             num_infer_nodes = self.deployment.total_infer_nodes
             if num_infer_nodes > 0 and not self.inference:
                 raise ValueError("Must configure inference when using multi-node deployment with inference nodes.")
@@ -937,6 +935,16 @@ class RLConfig(EntrypointConfig):
         self._resolve_run_name()
         if self.slurm is not None and self.slurm.job_name is None:
             self.slurm.job_name = self.run.name
+        return self
+
+    @model_validator(mode="after")
+    def auto_setup_kv_precision(self):
+        if self.trainer.model.kv_precision == "auto":
+            dtypes = {
+                (engine.vllm.model_extra or {}).get("kv_cache_dtype") for engine in self.engine_configs().values()
+            }
+            if dtypes == {"bfloat16"}:
+                self.trainer.model.kv_precision = "bf16"
         return self
 
     @model_validator(mode="after")
