@@ -12,11 +12,9 @@ from prime_rl.configs.base import copy_validated, dump_resolved_config
 from prime_rl.configs.blocks.endpoints import WILDCARD_HOSTS
 from prime_rl.configs.components.engine import NIXL_SIDE_CHANNEL_BASE_PORT, EngineConfig
 from prime_rl.utils.config import cli
-from prime_rl.utils.llmd import LLMD_POOL, llmd_env
 from prime_rl.utils.logger import get_logger, setup_logger
 from prime_rl.utils.pathing import attempt_run_dir
 from prime_rl.utils.process import (
-    companion,
     get_physical_gpu_ids,
     set_proc_title,
     stop_process_groups,
@@ -149,6 +147,8 @@ def serve_per_rank(config: EngineConfig) -> int:
 def node_env(config: EngineConfig, wiring: Wiring, run_dir: Path | None) -> dict[str, str]:
     """Env defaults of an engine node that depend on its hardware and on the run's shared storage."""
     env: dict[str, str] = {}
+    if config.pd_kv_transfer is not None or config.weight_broadcast.type == "modelexpress":
+        env["UCX_NET_DEVICES"] = rdma_net_devices()
     if wiring.is_local:
         return env
     # FlashInfer autotune results on shared storage, so a restart reuses them on any host. A directory per node gives
@@ -160,8 +160,6 @@ def node_env(config: EngineConfig, wiring: Wiring, run_dir: Path | None) -> dict
         # NIC names vary across clusters (bond0, eth0, ...). Without a match, gloo picks an interface itself.
         if interface := interface_of(wiring.own_ip):
             env["GLOO_SOCKET_IFNAME"] = interface
-    if config.pd_kv_transfer is not None:
-        env["UCX_NET_DEVICES"] = rdma_net_devices()
     return env
 
 
@@ -190,26 +188,6 @@ def setup_engine_process(config: EngineConfig) -> None:
     if config.pd_kv_transfer is not None and run_dir is not None:
         link_nvshmem(run_dir)
     setup_vllm_env(config)
-
-
-def pd_sidecar_command(config: EngineConfig) -> list[str]:
-    """The llm-d pd-sidecar command line for the engine of ``config``."""
-    assert config.pd_sidecar is not None
-    return [
-        "pd-sidecar",
-        "--port",
-        str(config.server.port + config.pd_sidecar.port_offset),
-        "--vllm-port",
-        str(config.server.port),
-        "--kv-connector",
-        "nixlv2",
-        "--secure-proxy=false",
-        "--enable-ssrf-protection=false",
-        "--inference-pool",
-        LLMD_POOL,
-        "--data-parallel-size",
-        "1",
-    ]
 
 
 def wire_engine(config: EngineConfig, wiring: Wiring) -> EngineConfig:
@@ -243,19 +221,13 @@ def rank_server(config: EngineConfig) -> None:
 
 
 def serve(config: EngineConfig) -> None:
-    """Serve the API server of ``config`` in this process, next to its pd-sidecar if it has one."""
+    """Serve the API server of ``config`` in this process."""
     logger = get_logger()
     logger.info(f"Starting inference on http://{config.server.host or '0.0.0.0'}:{config.server.port}/v1\n")
 
     from prime_rl.inference.vllm.server import server  # pyright: ignore
 
-    if config.pd_sidecar is None:
-        server(config)
-        return
-    cmd = pd_sidecar_command(config)
-    logger.info(f"Starting pd-sidecar: {' '.join(cmd)}")
-    with companion(subprocess.Popen(cmd, env=llmd_env()), "pd-sidecar"):
-        server(config)
+    server(config)
 
 
 def main():
