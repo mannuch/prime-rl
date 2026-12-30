@@ -4155,6 +4155,14 @@ wheels = [
 ]
 
 [[package]]
+name = "nano-rlm"
+version = "0.1.0"
+source = { git = "https://github.com/mannuch/nano-rlm?subdirectory=evals%2Fnano_rlm&rev=d21aea6#d21aea666f15c999c21b4809188511de5d79e1f3" }
+dependencies = [
+    { name = "verifiers", extra = ["harbor"] },
+]
+
+[[package]]
 name = "narwhals"
 version = "2.22.0"
 source = { registry = "https://pypi.org/simple" }
@@ -5491,6 +5499,9 @@ kernels = [
     { name = "prime-kernels", version = "0.1.0+cu130torch2.14.0", source = { url = "https://github.com/PrimeIntellect-ai/prime-kernels/releases/download/v0.1.0-86f0ad0/prime_kernels-0.1.0+cu130torch2.14.0-cp312-cp312-linux_aarch64.whl" }, marker = "platform_machine != 'x86_64' and sys_platform == 'linux'" },
     { name = "prime-kernels", version = "0.1.0+cu130torch2.14.0", source = { url = "https://github.com/PrimeIntellect-ai/prime-kernels/releases/download/v0.1.0-86f0ad0/prime_kernels-0.1.0+cu130torch2.14.0-cp312-cp312-linux_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
+nano-rlm = [
+    { name = "nano-rlm" },
+]
 quack = [
     { name = "quack-kernels", marker = "sys_platform == 'linux'" },
 ]
@@ -5557,6 +5568,7 @@ requires-dist = [
     { name = "mooncake-transfer-engine-cuda13", marker = "sys_platform == 'linux' and extra == 'inference'", specifier = ">=0.3.14" },
     { name = "msgpack", specifier = ">=1.2.3" },
     { name = "msgspec", specifier = ">=0.18" },
+    { name = "nano-rlm", marker = "extra == 'nano-rlm'", git = "https://github.com/mannuch/nano-rlm?subdirectory=evals%2Fnano_rlm&rev=d21aea6" },
     { name = "nixl", marker = "sys_platform == 'linux' and extra == 'disagg'", specifier = "==1.5.0" },
     { name = "nixl-cu13", marker = "sys_platform == 'linux' and extra == 'inference'", specifier = "==1.5.0" },
     { name = "numpy", specifier = ">=2.2.6" },
@@ -5615,7 +5627,7 @@ requires-dist = [
     { name = "wandb", specifier = ">=0.26.1" },
     { name = "wandb-workspaces", specifier = ">=0.4.3" },
 ]
-provides-extras = ["train", "inference", "gpu", "dashboard", "flash-attn", "flash-attn-3", "flash-attn-cute", "disagg", "quack", "sonic-moe", "kernels", "all"]
+provides-extras = ["train", "inference", "gpu", "dashboard", "flash-attn", "flash-attn-3", "flash-attn-cute", "disagg", "quack", "sonic-moe", "kernels", "nano-rlm", "all"]
 
 [package.metadata.requires-dev]
 dev = [

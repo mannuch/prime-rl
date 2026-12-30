@@ -17,6 +17,8 @@ frontier-model configs, see [`recipes/`](../recipes). CI configs live in
   - `wiki-search/` — `Qwen3-4B-Instruct-2507`, multi-turn tool calling, LoRA.
   - `hendrycks-sanity/` — `Qwen3-1.7B`, single-turn math for algorithm ablations.
   - `color-codeword/` — Qwen3.5 / Qwen3.8 multi-node image RL and dense + MoE LoRA SFT.
+  - `scaleswe/` — SWE agent RL with nano-rlm managing its own context; an overlay for a recipe's model and
+    compute configs.
 
 ```bash
 uv run rl   @ dev/algo/<algo>.toml
