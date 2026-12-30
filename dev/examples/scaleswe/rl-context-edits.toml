@@ -1,0 +1,64 @@
+# ScaleSWE RL with nano-rlm in edit mode: the agent manages its own context under a 32k-token limit, and
+# the engine compacts when it doesn't. Evaluated on SWE-bench Pro's HARD-51. The harness comes from the
+# `rlm-refine` extra. Compose it after a model's rl.toml and compute overlay; it shortens their context:
+#
+#   uv run rl @ recipes/inkling-2-mini/rl.toml @ recipes/inkling-2-mini/gpu/rl/h200.toml @ dev/examples/scaleswe/rl-context-edits.toml --trainer.enable-router-replay
+
+# A sample ends in an edit, a summary or a long reply, so it can run well past the 32k limit.
+seq_len = 65536
+
+[inference.vllm]
+max_model_len = 73728
+
+[orchestrator]
+batch_size = 128
+# Episodes span many trainer steps.
+max_staleness = 16
+
+[orchestrator.train]
+group_size = 8
+
+# No length penalty: it counts what an edit makes the agent re-read as new input.
+[orchestrator.train.algo]
+type = "grpo"
+
+[[orchestrator.train.source]]
+name = "scaleswe"
+env.taskset.id = "scaleswe"
+env.agent.timeout.rollout = 10800
+
+[orchestrator.train.source.env.agent.harness]
+id = "rlm-refine"
+version = "198951432ff38e733e3b2cf22d93b232eae2d82b"
+
+[orchestrator.train.source.env.agent.harness.policy]
+training_mode = true
+context_edits = true
+compaction = true
+summarize_at_tokens = 32000
+delegation_prompt = true
+
+[orchestrator.eval]
+interval = 25
+
+[[orchestrator.eval.source]]
+name = "swebench-pro-hard51"
+group_size = 2
+env.taskset.id = "swebench-pro"
+env.taskset.subset = "hard51"
+env.agent.timeout.rollout = 7200
+
+[orchestrator.eval.source.env.agent.harness]
+id = "rlm-refine"
+version = "198951432ff38e733e3b2cf22d93b232eae2d82b"
+
+[orchestrator.eval.source.env.agent.harness.policy]
+training_mode = true
+context_edits = true
+compaction = true
+summarize_at_tokens = 32000
+delegation_prompt = true
+
+[ckpt]
+interval = 10
+keep_last = 3
