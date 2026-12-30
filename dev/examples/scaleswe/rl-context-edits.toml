@@ -1,6 +1,6 @@
 # ScaleSWE RL with nano-rlm in edit mode: the agent manages its own context under a 32k-token limit, and
 # the engine compacts when it doesn't. Evaluated on SWE-bench Pro's HARD-51. The harness comes from the
-# `rlm-refine` extra. Compose it after a model's rl.toml and compute overlay; it shortens their context:
+# `nano-rlm` extra. Compose it after a model's rl.toml and compute overlay; it shortens their context:
 #
 #   uv run rl @ recipes/inkling-2-mini/rl.toml @ recipes/inkling-2-mini/gpu/rl/h200.toml @ dev/examples/scaleswe/rl-context-edits.toml --trainer.enable-router-replay
 
@@ -28,7 +28,7 @@ env.taskset.id = "scaleswe"
 env.agent.timeout.rollout = 10800
 
 [orchestrator.train.source.env.agent.harness]
-id = "rlm-refine"
+id = "nano-rlm"
 version = "198951432ff38e733e3b2cf22d93b232eae2d82b"
 
 [orchestrator.train.source.env.agent.harness.policy]
@@ -49,7 +49,7 @@ env.taskset.subset = "hard51"
 env.agent.timeout.rollout = 7200
 
 [orchestrator.eval.source.env.agent.harness]
-id = "rlm-refine"
+id = "nano-rlm"
 version = "198951432ff38e733e3b2cf22d93b232eae2d82b"
 
 [orchestrator.eval.source.env.agent.harness.policy]

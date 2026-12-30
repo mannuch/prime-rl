@@ -4155,6 +4155,14 @@ wheels = [
 ]
 
 [[package]]
+name = "nano-rlm"
+version = "0.1.0"
+source = { git = "https://github.com/mannuch/nano-rlm?subdirectory=evals%2Fnano_rlm&rev=d21aea6#d21aea666f15c999c21b4809188511de5d79e1f3" }
+dependencies = [
+    { name = "verifiers", extra = ["harbor"] },
+]
+
+[[package]]
 name = "narwhals"
 version = "2.22.0"
 source = { registry = "https://pypi.org/simple" }
@@ -5491,11 +5499,11 @@ kernels = [
     { name = "prime-kernels", version = "0.1.0+cu130torch2.14.0", source = { url = "https://github.com/PrimeIntellect-ai/prime-kernels/releases/download/v0.1.0-86f0ad0/prime_kernels-0.1.0+cu130torch2.14.0-cp312-cp312-linux_aarch64.whl" }, marker = "platform_machine != 'x86_64' and sys_platform == 'linux'" },
     { name = "prime-kernels", version = "0.1.0+cu130torch2.14.0", source = { url = "https://github.com/PrimeIntellect-ai/prime-kernels/releases/download/v0.1.0-86f0ad0/prime_kernels-0.1.0+cu130torch2.14.0-cp312-cp312-linux_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
+nano-rlm = [
+    { name = "nano-rlm" },
+]
 quack = [
     { name = "quack-kernels", marker = "sys_platform == 'linux'" },
-]
-rlm-refine = [
-    { name = "rlm-refine" },
 ]
 sonic-moe = [
     { name = "sonic-moe", marker = "sys_platform == 'linux'" },
@@ -5560,6 +5568,7 @@ requires-dist = [
     { name = "mooncake-transfer-engine-cuda13", marker = "sys_platform == 'linux' and extra == 'inference'", specifier = ">=0.3.14" },
     { name = "msgpack", specifier = ">=1.2.3" },
     { name = "msgspec", specifier = ">=0.18" },
+    { name = "nano-rlm", marker = "extra == 'nano-rlm'", git = "https://github.com/mannuch/nano-rlm?subdirectory=evals%2Fnano_rlm&rev=d21aea6" },
     { name = "nixl", marker = "sys_platform == 'linux' and extra == 'disagg'", specifier = "==1.5.0" },
     { name = "nixl-cu13", marker = "sys_platform == 'linux' and extra == 'inference'", specifier = "==1.5.0" },
     { name = "numpy", specifier = ">=2.2.6" },
@@ -5594,7 +5603,6 @@ requires-dist = [
     { name = "quack-kernels", marker = "sys_platform == 'linux' and extra == 'quack'", git = "https://github.com/Dao-AILab/quack?rev=77a750c" },
     { name = "renderers", extras = ["multimodal"], editable = "deps/renderers" },
     { name = "rich", specifier = ">=14.0.0" },
-    { name = "rlm-refine", marker = "extra == 'rlm-refine'", git = "https://github.com/mannuch/nano-rlm?subdirectory=evals%2Frlm_refine&rev=4ff7fc9" },
     { name = "setproctitle", specifier = ">=1.3.0" },
     { name = "sonic-moe", marker = "sys_platform == 'linux' and extra == 'sonic-moe'", git = "https://github.com/Dao-AILab/sonic-moe?rev=371fcce" },
     { name = "sympy", specifier = ">=1.13.3" },
@@ -5619,7 +5627,7 @@ requires-dist = [
     { name = "wandb", specifier = ">=0.26.1" },
     { name = "wandb-workspaces", specifier = ">=0.4.3" },
 ]
-provides-extras = ["train", "inference", "gpu", "dashboard", "flash-attn", "flash-attn-3", "flash-attn-cute", "disagg", "quack", "sonic-moe", "kernels", "rlm-refine", "all"]
+provides-extras = ["train", "inference", "gpu", "dashboard", "flash-attn", "flash-attn-3", "flash-attn-cute", "disagg", "quack", "sonic-moe", "kernels", "nano-rlm", "all"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -6679,14 +6687,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/85/e5/7f99bd0cc9818a91d0e8b9acc65b792e35750e3bdccd15a7ee75e64efca4/rignore-0.7.6-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:d24321efac92140b7ec910ac7c53ab0f0c86a41133d2bb4b0e6a7c94967f44dd", size = 959787, upload-time = "2025-11-05T20:42:09.765Z" },
     { url = "https://files.pythonhosted.org/packages/41/f7/e80f55dfe0f35787fa482aa18689b9c8251e045076c35477deb0007b3277/rignore-0.7.6-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:1734dc49d1e9501b07852ef44421f84d9f378da9fbeda729e77db71f49cac28b", size = 1078647, upload-time = "2025-11-05T21:40:13.463Z" },
     { url = "https://files.pythonhosted.org/packages/7f/5e/13b249613fd5d18d58662490ab910a9f0be758981d1797789913adb4e918/rignore-0.7.6-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:3efdcf1dd84d45f3e2bd2f93303d9be103888f56dfa7c3349b5bf4f0657ec696", size = 1127725, upload-time = "2025-11-05T21:41:05.804Z" },
-]
-
-[[package]]
-name = "rlm-refine"
-version = "0.1.0"
-source = { git = "https://github.com/mannuch/nano-rlm?subdirectory=evals%2Frlm_refine&rev=4ff7fc9#4ff7fc9b24c11a8b652a410b140c9afbf86481ce" }
-dependencies = [
-    { name = "verifiers", extra = ["harbor"] },
 ]
 
 [[package]]
