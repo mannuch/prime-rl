@@ -115,7 +115,7 @@ class LoRAConfig(BaseConfig):
     run's own adapter."""
 
     merge_for_inference: bool = False
-    """Merge the adapter into the base weights on the trainer and send full weights, so inference serves a plain model without LoRA and every weight broadcast type works. Otherwise only the adapter is sent, which requires ``weight_broadcast.type = 'filesystem'``."""
+    """Merge the adapter into the base weights on the trainer and send full weights, so inference serves a plain model without LoRA. Otherwise only the adapter is sent."""
 
 
 class DebugModelConfig(BaseConfig):
@@ -295,6 +295,9 @@ class TrainerModelConfig(BaseModelConfig):
 
     bf16_grad_transport: bool = False
     """Send BF16 gradients as BF16 in the FSDP reduce-scatters whose ranks are all on different nodes (e.g. the experts' with EP equal to the GPUs per node): an all-to-all of each rank's gradient chunks, summed in FP32 on the rank that owns them, instead of casting to FP32 before NCCL's reduce-scatter. The same values are added in the same precision, in a different order, with half the bytes on the network. Needs ``reduce_dtype = "float32"`` and a reduce-scatter every micro step: gradients that FSDP accumulates without syncing (``set_requires_gradient_sync(False)``) are FP32 sums, which the BF16 cast would round."""
+
+    ep_prefetch_layers: Literal[1, 2] = 1
+    """How many decoder layers to prefetch in each direction with expert parallelism. Two uses more GPU memory."""
 
     reduce_scatter_max_input_buffers: int = Field(1, ge=1)
     """Maximum number of FSDP gradient reduce-scatter input buffers kept in flight. Raising it trades memory (about one layer's gradients per extra buffer) for overlap when reduce-scatters are exposed, e.g. MoE without EP or full activation checkpointing."""
