@@ -109,7 +109,7 @@ def sampled_turns(trace: vf.Trace) -> list[tuple[int, int]]:
     """(index into ``trace.nodes``, sampled-token count) per trainable sampled
     node, in the order of the trace's sampled-token stream."""
     selected = {id(node) for node in trainable_nodes(trace)}
-    return [(index, sum(node.mask)) for index, node in enumerate(trace.nodes) if id(node) in selected]
+    return [(index, int(np.count_nonzero(node.mask))) for index, node in enumerate(trace.nodes) if id(node) in selected]
 
 
 def branch_starts(trace: vf.Trace, turns: list[tuple[int, int]]) -> list[list[Any]]:
