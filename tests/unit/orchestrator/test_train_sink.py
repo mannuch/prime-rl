@@ -85,11 +85,11 @@ def trace(*, advantage=1.0, reward=0.5, passed=None, ok=True, trainable=True, sa
 
 
 def received(ep: vf.Episode, *, keep: bool = True) -> EpisodeHead:
-    """The head of an episode as the orchestrator receives it: with ``keep``, an env worker
-    kept its samples. A trace's ``advantage`` info stands for the credit its group earned."""
+    """The head of an episode as the orchestrator receives it, sent as JSON: with ``keep``, an
+    env worker kept its samples. A trace's ``advantage`` info stands for the credit its group earned."""
     if keep:
         HOOK.keep(ep, "rl")
-    head = episode_head(ep)
+    head = EpisodeHead.model_validate(episode_head(ep).model_dump(mode="json"))
     for trace_head, trace in zip(head.traces, ep.traces, strict=True):
         if "advantage" in trace.info:
             trace_head.info["advantage"] = trace.info["advantage"]
